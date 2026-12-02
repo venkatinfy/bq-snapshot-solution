@@ -33,9 +33,15 @@ from google.cloud import bigquery
 
 LOG = logging.getLogger("snapshot_manager")
 
+# Allowed characters for a single BigQuery identifier part (project, dataset or
+# table). Anything outside this set is rejected before it reaches dynamic SQL,
+# which is what keeps the backtick-quoted identifiers safe from injection.
 _IDENT = re.compile(r"^[A-Za-z0-9_\-]+$")
+# Characters NOT allowed in a BigQuery label key/value (lowercase, digits, _ and -).
 _LABEL = re.compile(r"[^a-z0-9_\-]")
+# BigQuery time travel only reaches back 7 days, so offsets beyond that would fail.
 MAX_TIME_TRAVEL_MINUTES = 7 * 24 * 60
+# Frequencies understood by is_due().
 VALID_FREQUENCIES = {"DAILY", "WEEKLY", "MONTHLY"}
 
 
@@ -44,6 +50,13 @@ VALID_FREQUENCIES = {"DAILY", "WEEKLY", "MONTHLY"}
 # --------------------------------------------------------------------------- #
 @dataclass
 class SnapshotConfig:
+    """One snapshot rule, i.e. one row of the snapshot_config table.
+
+    Optional fields fall back to sensible defaults at use time:
+    snapshot_project -> source_project, snapshot_name_prefix -> source_table,
+    suffix_format -> "%Y%m%d", schedule_day -> 1.
+    """
+
     config_id: str
     source_project: str
     source_dataset: str
@@ -61,6 +74,11 @@ class SnapshotConfig:
 
     @classmethod
     def from_row(cls, row: bigquery.table.Row) -> "SnapshotConfig":
+        """Build a config from a BigQuery result row.
+
+        ``labels`` is stored as ARRAY<STRUCT<key, value>> in BigQuery and is
+        turned into a plain dict here. ``frequency`` defaults to DAILY.
+        """
         labels = {i["key"]: i["value"] for i in (row["labels"] or [])}
         return cls(
             config_id=row["config_id"],
@@ -81,6 +99,7 @@ class SnapshotConfig:
 
     @property
     def source_fqn(self) -> str:
+        """Fully qualified source table name: project.dataset.table."""
         return f"{self.source_project}.{self.source_dataset}.{self.source_table}"
 
 
@@ -88,12 +107,14 @@ class SnapshotConfig:
 # Helpers
 # --------------------------------------------------------------------------- #
 def _check_ident(value: str, what: str) -> str:
+    """Return ``value`` if it is a safe identifier part, else raise ValueError."""
     if not value or not _IDENT.match(value):
         raise ValueError(f"Invalid {what}: {value!r}")
     return value
 
 
 def _check_fqn(value: str, what: str) -> str:
+    """Validate a ``project.dataset.table`` name; every part must pass _check_ident."""
     parts = value.split(".")
     if len(parts) != 3:
         raise ValueError(f"{what} must be project.dataset.table, got {value!r}")
@@ -103,10 +124,12 @@ def _check_fqn(value: str, what: str) -> str:
 
 
 def _sanitize_label(value: str) -> str:
+    """Coerce a value into a valid BigQuery label (lowercase, safe chars, max 63)."""
     return _LABEL.sub("_", str(value).lower())[:63]
 
 
 def _ts_literal(ts: datetime) -> str:
+    """Format a datetime as a UTC literal usable inside TIMESTAMP '...'."""
     return ts.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f+00")
 
 
@@ -116,6 +139,13 @@ def _sql_string(value: str) -> str:
 
 
 def is_due(cfg: SnapshotConfig, run_date: date) -> bool:
+    """Decide whether a rule should produce a snapshot on ``run_date``.
+
+    DAILY   -> every day.
+    WEEKLY  -> when the ISO weekday (1=Mon .. 7=Sun) equals schedule_day (default Mon).
+    MONTHLY -> on day ``schedule_day`` of the month (default 1st). If the month is
+               shorter (e.g. day 31 in February) the last day of the month is used.
+    """
     if cfg.frequency == "DAILY":
         return True
     if cfg.frequency == "WEEKLY":
@@ -127,6 +157,7 @@ def is_due(cfg: SnapshotConfig, run_date: date) -> bool:
 
 
 def validate(cfg: SnapshotConfig) -> None:
+    """Raise ValueError if the rule has unsafe identifiers or out-of-range values."""
     _check_ident(cfg.config_id, "config_id")
     _check_ident(cfg.source_project, "source_project")
     _check_ident(cfg.source_dataset, "source_dataset")
@@ -145,6 +176,11 @@ def validate(cfg: SnapshotConfig) -> None:
 
 
 def snapshot_table_id(cfg: SnapshotConfig, run_date: date) -> str:
+    """Return the target snapshot table, e.g. ``proj.snapshots.orders_20261202``.
+
+    The name is ``<prefix>_<run_date formatted with suffix_format>``, so a re-run
+    on the same date targets the same table (and is skipped if it already exists).
+    """
     project = cfg.snapshot_project or cfg.source_project
     prefix = cfg.snapshot_name_prefix or cfg.source_table
     suffix = datetime(run_date.year, run_date.month, run_date.day).strftime(cfg.suffix_format or "%Y%m%d")
@@ -156,7 +192,17 @@ def snapshot_table_id(cfg: SnapshotConfig, run_date: date) -> str:
 def build_snapshot_sql(
     cfg: SnapshotConfig, snapshot_fqn: str, snapshot_ts: Optional[datetime], expiration_ts: datetime
 ) -> str:
-    """Dynamic CREATE SNAPSHOT TABLE statement. All identifiers are validated first."""
+    """Build the dynamic CREATE SNAPSHOT TABLE statement for one rule.
+
+    * ``snapshot_ts`` (optional) adds FOR SYSTEM_TIME AS OF for a time-travel snapshot.
+    * ``expiration_ts`` is set as expiration_timestamp, so BigQuery drops the
+      snapshot automatically when retention runs out (no cleanup job needed).
+    * Labels from the rule are added, plus ``snapshot_config`` and ``managed_by``
+      so snapshots can be traced back to the rule that created them.
+
+    Identifiers are validated by the caller; string values are quoted with
+    _sql_string so they cannot break out of the literal.
+    """
     labels = {_sanitize_label(k): _sanitize_label(v) for k, v in cfg.labels.items()}
     labels["snapshot_config"] = _sanitize_label(cfg.config_id)
     labels["managed_by"] = "snapshot_manager"
@@ -182,6 +228,10 @@ def build_snapshot_sql(
 # Core
 # --------------------------------------------------------------------------- #
 def load_configs(client: bigquery.Client, config_table: str, config_id: Optional[str]) -> List[bigquery.table.Row]:
+    """Read active rules (optionally one ``config_id``) ordered by config_id.
+
+    config_id is passed as a query parameter, never interpolated into the SQL.
+    """
     _check_fqn(config_table, "config table")
     sql = f"SELECT * FROM `{config_table}` WHERE is_active"
     params = []
@@ -194,6 +244,7 @@ def load_configs(client: bigquery.Client, config_table: str, config_id: Optional
 
 
 def table_exists(client: bigquery.Client, fqn: str) -> bool:
+    """True if the table exists. Errors other than NotFound propagate to the caller."""
     try:
         client.get_table(fqn)
         return True
@@ -210,6 +261,15 @@ def process_config(
     triggered_by: str,
     dry_run: bool,
 ) -> Dict[str, Any]:
+    """Create the snapshot for one due rule and return its audit row.
+
+    Status values written to the audit row:
+    DRY_RUN        - SQL built and logged only.
+    SKIPPED_EXISTS - the snapshot for this date already exists (idempotent re-run).
+    CREATED        - snapshot created; bq_job_id and snapshot_created_ts are set.
+    FAILED         - any error (including the existence check); error_message is set.
+    Exceptions are caught so one failing rule never stops the others.
+    """
     now = datetime.now(timezone.utc)
     snapshot_fqn = snapshot_table_id(cfg, run_date)
     snapshot_ts = (
@@ -217,9 +277,11 @@ def process_config(
         if cfg.time_travel_offset_minutes
         else None
     )
+    # Retention is measured from the moment the snapshot is taken.
     expiration_ts = now + timedelta(days=cfg.retention_days)
     sql = build_snapshot_sql(cfg, snapshot_fqn, snapshot_ts, expiration_ts)
 
+    # Audit row; keys match the columns of the snapshot_audit_log table.
     audit = {
         "audit_id": str(uuid.uuid4()),
         "run_id": run_id,
@@ -249,6 +311,7 @@ def process_config(
         if table_exists(client, snapshot_fqn):
             LOG.info("[%s] %s already exists - skipping", cfg.config_id, snapshot_fqn)
             audit["status"] = "SKIPPED_EXISTS"
+            # Nothing new was created, so this row carries no expiry of its own.
             audit["expiration_ts"] = None
             return audit
 
@@ -313,6 +376,15 @@ def run(
     dry_run: bool = False,
     location: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """Process all active rules once and return a summary dict.
+
+    Steps: load rules -> validate and check each is due -> create snapshots ->
+    write audit rows (always, via ``finally``, unless dry_run) -> mark rows whose
+    snapshot has passed its expiry as EXPIRED.
+
+    Returns ``{"run_id", "created", "skipped", "failed", "marked_expired"}``.
+    Callers (CLI, Airflow DAG) treat ``failed > 0`` as a failed run.
+    """
     run_date = run_date or datetime.now(timezone.utc).date()
     run_id = str(uuid.uuid4())
     client = bigquery.Client(project=project, location=location)
@@ -334,6 +406,7 @@ def run(
                     process_config(client, cfg, run_date, run_id, dag_run_id, triggered_by, dry_run)
                 )
             except Exception as exc:  # noqa: BLE001 - bad config row must not stop the batch
+                # Record the bad rule as FAILED so it shows up in the audit views.
                 LOG.exception("[%s] invalid configuration", cfg_id)
                 now = datetime.now(timezone.utc).isoformat()
                 audit_rows.append(
@@ -352,6 +425,7 @@ def run(
                     }
                 )
     finally:
+        # Write whatever was processed, even if the loop itself blew up.
         if not dry_run:
             write_audit(client, audit_table, audit_rows)
 
@@ -368,6 +442,7 @@ def run(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """Command-line entry point. Returns 1 if any snapshot failed, else 0."""
     p = argparse.ArgumentParser(description="Create and track BigQuery snapshots from a config table")
     p.add_argument("--project", required=True, help="Project used to run BigQuery jobs")
     p.add_argument("--config-table", required=True, help="project.dataset.snapshot_config")

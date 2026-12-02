@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS `your-project.snapshot_admin.snapshot_audit_log` (
   created_ts           TIMESTAMP NOT NULL OPTIONS (description = 'Audit row creation time (partition column)'),
   status_updated_ts    TIMESTAMP          OPTIONS (description = 'Last status transition time')
 )
+-- Partitioned by day so audit queries can prune by date; clustered by rule and
+-- status because most lookups filter on those (e.g. failures for one rule).
+-- The script writes rows with a load job, not streaming inserts, so the
+-- EXPIRED UPDATE in mark_expired() can touch them immediately.
 PARTITION BY DATE(created_ts)
 CLUSTER BY config_id, status
 OPTIONS (

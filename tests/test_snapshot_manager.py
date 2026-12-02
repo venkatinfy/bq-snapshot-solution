@@ -1,4 +1,8 @@
-"""Unit tests for the pure logic in snapshot_manager (no BigQuery calls)."""
+"""Unit tests for the pure logic in snapshot_manager (no BigQuery calls).
+
+BigQuery is never contacted: process_config tests pass a mock client, and
+the rest exercise pure functions. Run with ``python -m pytest``.
+"""
 from datetime import date, datetime, timezone
 from unittest import mock
 
@@ -9,6 +13,7 @@ import snapshot_manager as sm
 
 
 def make_cfg(**overrides):
+    """A valid DAILY rule; pass keyword overrides to vary a single field."""
     base = dict(
         config_id="sales-orders-daily",
         source_project="src-proj",
@@ -57,6 +62,7 @@ def test_monthly_clamps_to_month_end():
     ],
 )
 def test_validate_rejects_bad_rows(overrides):
+    # Covers SQL injection attempts, dotted names, bad frequency and out-of-range values.
     with pytest.raises(ValueError):
         sm.validate(make_cfg(**overrides))
 
@@ -103,6 +109,7 @@ def test_build_sql_without_time_travel():
 
 # --- process_config -------------------------------------------------------- #
 def _process(client, **kw):
+    """Run process_config for the default rule on 2026-12-02 with ``client``."""
     return sm.process_config(client, make_cfg(), date(2026, 12, 2), "run-1", "dag-1", "test", kw.get("dry_run", False))
 
 
@@ -115,6 +122,7 @@ def test_dry_run_touches_nothing():
 
 
 def test_existing_snapshot_is_skipped():
+    # A bare Mock's get_table() succeeds, i.e. the snapshot already exists.
     client = mock.Mock()
     audit = _process(client)
     assert audit["status"] == "SKIPPED_EXISTS"
@@ -131,6 +139,7 @@ def test_creates_snapshot_when_missing():
 
 
 def test_existence_check_error_is_recorded_as_failed():
+    # Errors other than NotFound (e.g. permissions) must not abort the run.
     client = mock.Mock()
     client.get_table.side_effect = Forbidden("no access")
     audit = _process(client)

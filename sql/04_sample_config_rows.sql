@@ -1,6 +1,8 @@
 -- =============================================================================
 -- 04_sample_config_rows.sql
 -- Example rules. Adjust projects / datasets before running.
+-- Snapshot names come out as <snapshot_name_prefix>_<run date in suffix_format>,
+-- e.g. orders_20261202 or customer_dim_202612.
 -- =============================================================================
 
 INSERT INTO `your-project.snapshot_admin.snapshot_config`

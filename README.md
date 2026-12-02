@@ -59,6 +59,8 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
+The latest saved run is in [`test-results/`](test-results/) (console output and JUnit XML). In CI, each run shows a results summary and uploads the reports as a `test-results` artifact.
+
 ## BigQuery constraints to remember
 
 - Only standard tables can be snapshotted (not views or external tables).

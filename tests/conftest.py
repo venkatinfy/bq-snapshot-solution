@@ -1,3 +1,4 @@
+"""Pytest setup: make scripts/snapshot_manager.py importable as a module."""
 import os
 import sys
 

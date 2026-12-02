@@ -24,10 +24,22 @@ from airflow import DAG
 from airflow.models import Variable
 from airflow.operators.python import PythonOperator
 
+# snapshot_manager.py is deployed next to this DAG in dags/scripts/.
 SCRIPTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts")
 
 
 def _run_snapshots(run_date: str, dag_run_id: str, **_):
+    """Airflow task callable: run one snapshot pass for the DAG's logical date.
+
+    ``run_date`` is the templated ``{{ ds }}`` (YYYY-MM-DD), so WEEKLY/MONTHLY
+    rules are evaluated against the logical date, not wall-clock time, which
+    keeps retries and manual re-runs deterministic.
+
+    Raises RuntimeError when any rule failed so the task is marked failed and
+    Airflow retries it. Rules already created are skipped on retry.
+    """
+    # Imported lazily (inside the task) so the Airflow scheduler can parse this
+    # file quickly without importing google-cloud-bigquery.
     if SCRIPTS_DIR not in sys.path:
         sys.path.insert(0, SCRIPTS_DIR)
     from datetime import date
@@ -43,11 +55,14 @@ def _run_snapshots(run_date: str, dag_run_id: str, **_):
         dag_run_id=dag_run_id,
         triggered_by="composer",
     )
+    # Every attempt is already in the audit table; failing the task surfaces it.
     if summary["failed"]:
         raise RuntimeError(f"{summary['failed']} snapshot(s) failed - see snapshot_audit_log: {summary}")
     return summary
 
 
+# Retries re-run the whole pass. That is safe: snapshots that already exist for
+# the date are recorded as SKIPPED_EXISTS rather than created twice.
 default_args = {
     "owner": "data-platform",
     "retries": 2,
@@ -60,8 +75,8 @@ with DAG(
     default_args=default_args,
     schedule="0 2 * * *",  # daily 02:00 UTC; rules decide which tables are due
     start_date=datetime(2026, 1, 1),
-    catchup=False,
-    max_active_runs=1,
+    catchup=False,  # do not backfill missed days (snapshots are as-of "now")
+    max_active_runs=1,  # never run two passes concurrently
     tags=["bigquery", "snapshot", "backup"],
 ) as dag:
     PythonOperator(
