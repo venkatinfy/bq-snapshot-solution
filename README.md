@@ -19,6 +19,7 @@ Composer DAG (bq_snapshot_manager) triggers the script daily
 | `sql/04_sample_config_rows.sql` | Daily / weekly / monthly example rules |
 | `scripts/snapshot_manager.py` | Reads config, builds dynamic SQL, creates snapshots, writes audit |
 | `dags/bq_snapshot_dag.py` | Composer DAG, daily 02:00 UTC |
+| `tests/` | Unit tests for `snapshot_manager.py` (no GCP access needed) |
 
 ## Behaviour
 
@@ -47,6 +48,15 @@ python scripts/snapshot_manager.py \
   --config-table your-project.snapshot_admin.snapshot_config \
   --audit-table  your-project.snapshot_admin.snapshot_audit_log \
   --run-date 2026-12-02 --dry-run
+```
+
+## Unit tests
+
+The pure logic (due dates, naming, validation, SQL generation, per-rule error handling) is covered by tests that need no GCP access. They also run in GitHub Actions on every push and pull request.
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest -q
 ```
 
 ## BigQuery constraints to remember

@@ -245,13 +245,13 @@ def process_config(
         audit["status"] = "DRY_RUN"
         return audit
 
-    if table_exists(client, snapshot_fqn):
-        LOG.info("[%s] %s already exists - skipping", cfg.config_id, snapshot_fqn)
-        audit["status"] = "SKIPPED_EXISTS"
-        audit["expiration_ts"] = None
-        return audit
-
     try:
+        if table_exists(client, snapshot_fqn):
+            LOG.info("[%s] %s already exists - skipping", cfg.config_id, snapshot_fqn)
+            audit["status"] = "SKIPPED_EXISTS"
+            audit["expiration_ts"] = None
+            return audit
+
         job = client.query(
             sql,
             job_config=bigquery.QueryJobConfig(labels={"managed_by": "snapshot_manager"}),
