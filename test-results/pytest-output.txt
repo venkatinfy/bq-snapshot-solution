@@ -1,0 +1,30 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0 -- python
+rootdir: .
+collecting ... collected 22 items
+
+tests/test_snapshot_manager.py::test_daily_always_due PASSED             [  4%]
+tests/test_snapshot_manager.py::test_weekly_due_on_schedule_day[d0-True] PASSED [  9%]
+tests/test_snapshot_manager.py::test_weekly_due_on_schedule_day[d1-False] PASSED [ 13%]
+tests/test_snapshot_manager.py::test_weekly_defaults_to_monday PASSED    [ 18%]
+tests/test_snapshot_manager.py::test_monthly_clamps_to_month_end PASSED  [ 22%]
+tests/test_snapshot_manager.py::test_validate_rejects_bad_rows[overrides0] PASSED [ 27%]
+tests/test_snapshot_manager.py::test_validate_rejects_bad_rows[overrides1] PASSED [ 31%]
+tests/test_snapshot_manager.py::test_validate_rejects_bad_rows[overrides2] PASSED [ 36%]
+tests/test_snapshot_manager.py::test_validate_rejects_bad_rows[overrides3] PASSED [ 40%]
+tests/test_snapshot_manager.py::test_validate_rejects_bad_rows[overrides4] PASSED [ 45%]
+tests/test_snapshot_manager.py::test_validate_rejects_bad_rows[overrides5] PASSED [ 50%]
+tests/test_snapshot_manager.py::test_validate_accepts_good_row PASSED    [ 54%]
+tests/test_snapshot_manager.py::test_snapshot_table_id_defaults PASSED   [ 59%]
+tests/test_snapshot_manager.py::test_snapshot_table_id_custom PASSED     [ 63%]
+tests/test_snapshot_manager.py::test_snapshot_table_id_rejects_unsafe_suffix PASSED [ 68%]
+tests/test_snapshot_manager.py::test_build_sql_with_time_travel_and_labels PASSED [ 72%]
+tests/test_snapshot_manager.py::test_build_sql_without_time_travel PASSED [ 77%]
+tests/test_snapshot_manager.py::test_dry_run_touches_nothing PASSED      [ 81%]
+tests/test_snapshot_manager.py::test_existing_snapshot_is_skipped PASSED [ 86%]
+tests/test_snapshot_manager.py::test_creates_snapshot_when_missing PASSED [ 90%]
+tests/test_snapshot_manager.py::test_existence_check_error_is_recorded_as_failed PASSED [ 95%]
+tests/test_snapshot_manager.py::test_create_error_is_recorded_as_failed PASSED [100%]
+
+---------- generated xml file: ./test-results/junit.xml ----------
+============================== 22 passed in 0.19s ==============================

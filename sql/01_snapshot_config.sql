@@ -2,6 +2,11 @@
 -- 01_snapshot_config.sql
 -- Control table: one row per table that should be snapshotted on a schedule.
 -- Replace `your-project.snapshot_admin` with your admin project / dataset.
+--
+-- Run order: 01 (this file) -> 02 audit table -> 03 views -> 04 sample rules.
+-- snapshot_manager.py reads every row WHERE is_active, checks whether the rule
+-- is due on the run date, then builds a CREATE SNAPSHOT TABLE statement from it.
+-- Identifier columns are validated by the script (letters, digits, _ and -).
 -- =============================================================================
 
 CREATE SCHEMA IF NOT EXISTS `your-project.snapshot_admin`
@@ -37,6 +42,7 @@ CREATE TABLE IF NOT EXISTS `your-project.snapshot_admin.snapshot_config` (
   created_ts                  TIMESTAMP NOT NULL OPTIONS (description = 'Row creation time'),
   updated_ts                  TIMESTAMP          OPTIONS (description = 'Last modification time'),
 
+  -- BigQuery does not enforce keys; keep config_id unique yourself.
   PRIMARY KEY (config_id) NOT ENFORCED
 )
 OPTIONS (description = 'Snapshot rules read by snapshot_manager.py');
